@@ -467,6 +467,14 @@ pub fn gate(g: &Gate, vk: u32, down: bool, capturing: bool) -> (Gate, bool) {
     (new, false)
 }
 
+/// Forget keys that are no longer physically down (their release was lost).
+pub fn prune(g: &Gate, down_now: &BTreeSet<u32>) -> Gate {
+    Gate {
+        owned: g.owned.intersection(down_now).copied().collect(),
+        passed: g.passed.intersection(down_now).copied().collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -767,5 +775,27 @@ mod tests {
         let (state, _) = update(&state, &Action::Enter);
         let (state, _) = update(&state, &letter('1'));
         assert_eq!(trail_of(&state), before);
+    }
+
+    #[test]
+    fn prune_drops_released_keys_and_keeps_held_ones() {
+        let g = Gate {
+            owned: BTreeSet::from([CTRL, LETTER]),
+            passed: BTreeSet::from([ENTER, 0x10]),
+        };
+        let expected = Gate {
+            owned: BTreeSet::from([LETTER]),
+            passed: BTreeSet::from([ENTER]),
+        };
+        assert_eq!(prune(&g, &BTreeSet::from([LETTER, ENTER])), expected);
+    }
+
+    #[test]
+    fn prune_with_nothing_down_empties_the_gate() {
+        let g = Gate {
+            owned: BTreeSet::from([CTRL]),
+            passed: BTreeSet::from([LETTER]),
+        };
+        assert_eq!(prune(&g, &BTreeSet::new()), Gate::default());
     }
 }

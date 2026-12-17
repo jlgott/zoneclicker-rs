@@ -2,6 +2,7 @@
 //! One thread. Edges post Actions to one queue; main takes them and runs `update`.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::collections::VecDeque;
 use std::ptr::{null, null_mut};
 use std::time::Duration;
@@ -19,7 +20,8 @@ use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT,
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP, MOUSEINPUT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
@@ -30,7 +32,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use zoneclicker::core::{box_rect, gate, key_rect, Action, Effect, Gate, Rect, HOME, QWERTY_ROWS};
+use zoneclicker::core::{
+    box_rect, gate, key_rect, prune, Action, Effect, Gate, Rect, HOME, QWERTY_ROWS,
+};
 use zoneclicker::settings::{Colors, Settings};
 
 const KEY_COLOR: COLORREF = 0x0001_0101; // drawn see-through on the drawing window
@@ -130,8 +134,23 @@ fn set_capture(on: bool) {
     APP.with(|cell| {
         if let Some(app) = cell.borrow_mut().as_mut() {
             app.capture = on;
+            forget_released(&mut app.gate);
         }
     });
+}
+
+/// Drop gate keys that are no longer physically down (a release was lost).
+fn forget_released(g: &mut Gate) {
+    let tracked: Vec<u32> = g.owned.union(&g.passed).copied().collect();
+    let mut down_now = BTreeSet::new();
+    for vk in tracked {
+        // SAFETY: GetAsyncKeyState only reads the key state for a virtual-key code.
+        let state = unsafe { GetAsyncKeyState(vk as i32) };
+        if state as u16 & 0x8000 != 0 {
+            down_now.insert(vk);
+        }
+    }
+    *g = prune(g, &down_now);
 }
 
 fn set_scene(scene: Option<Scene>) {
