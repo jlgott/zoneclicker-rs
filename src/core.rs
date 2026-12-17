@@ -1,5 +1,7 @@
 //! Pure state machine: update(state, action) -> (new_state, effects). No IO here.
 
+use std::collections::BTreeSet;
+
 pub const HOME: &str = "asdfghjkl";
 pub const QWERTY_ROWS: [&str; 3] = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
 pub const QWERTY_LETTERS: &str = "qwertyuiopasdfghjklzxcvbnm";
@@ -409,6 +411,43 @@ pub fn update(state: &State, action: &Action) -> (State, Vec<Effect>) {
     }
 }
 
+// Key gate: a key's release goes where its press went
+
+/// Which keys the overlay owns (pressed while capturing) and which went to other apps.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Gate {
+    pub owned: BTreeSet<u32>,
+    pub passed: BTreeSet<u32>,
+}
+
+/// Decide whether to swallow one key event. Returns (new gate, swallow).
+pub fn gate(g: &Gate, vk: u32, down: bool, capturing: bool) -> (Gate, bool) {
+    let mut new = g.clone();
+    if down {
+        if g.owned.contains(&vk) {
+            return (new, true);
+        }
+        if g.passed.contains(&vk) {
+            return (new, false);
+        }
+        if capturing {
+            new.owned.insert(vk);
+            return (new, true);
+        }
+        new.passed.insert(vk);
+        return (new, false);
+    }
+    if g.owned.contains(&vk) {
+        new.owned.remove(&vk);
+        return (new, true);
+    }
+    if g.passed.contains(&vk) {
+        new.passed.remove(&vk);
+        return (new, false);
+    }
+    (new, false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -597,5 +636,81 @@ mod tests {
         ));
         assert_eq!(level(&same), 3);
         assert_eq!(effects, Vec::new());
+    }
+
+    const CTRL: u32 = 0xA2;
+    const LETTER: u32 = 0x41;
+    const ENTER: u32 = 0x0D;
+
+    /// Run (vk, down, capturing) events through the gate; return the swallow flags.
+    fn feed(events: &[(u32, bool, bool)]) -> Vec<bool> {
+        let mut g = Gate::default();
+        let mut out = Vec::new();
+        for (vk, down, capturing) in events {
+            let (new_gate, swallow) = gate(&g, *vk, *down, *capturing);
+            g = new_gate;
+            out.push(swallow);
+        }
+        out
+    }
+
+    #[test]
+    fn modifier_held_across_open_passes_its_release() {
+        assert_eq!(
+            feed(&[(CTRL, true, false), (CTRL, false, true)]),
+            [false, false]
+        );
+    }
+
+    #[test]
+    fn letter_pressed_in_overlay_release_after_close_is_swallowed() {
+        assert_eq!(
+            feed(&[(LETTER, true, true), (LETTER, false, false)]),
+            [true, true]
+        );
+    }
+
+    #[test]
+    fn held_enter_repeats_after_close_are_swallowed() {
+        let events = [
+            (ENTER, true, true),
+            (ENTER, true, false),
+            (ENTER, true, false),
+            (ENTER, false, false),
+        ];
+        assert_eq!(feed(&events), [true, true, true, true]);
+    }
+
+    #[test]
+    fn repeat_of_outside_key_during_capture_passes() {
+        let events = [
+            (LETTER, true, false),
+            (LETTER, true, true),
+            (LETTER, false, true),
+        ];
+        assert_eq!(feed(&events), [false, false, false]);
+    }
+
+    #[test]
+    fn plain_typing_with_capture_off_passes() {
+        let events = [
+            (LETTER, true, false),
+            (LETTER, false, false),
+            (ENTER, true, false),
+        ];
+        assert_eq!(feed(&events), [false, false, false]);
+    }
+
+    #[test]
+    fn gate_forgets_key_after_release() {
+        let g = Gate::default();
+        let (g, _) = gate(&g, LETTER, true, true);
+        let (g, _) = gate(&g, LETTER, false, true);
+        assert_eq!(g, Gate::default());
+    }
+
+    #[test]
+    fn stray_release_passes() {
+        assert_eq!(feed(&[(LETTER, false, true)]), [false]);
     }
 }

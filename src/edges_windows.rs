@@ -30,7 +30,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use zoneclicker::core::{box_rect, key_rect, Action, Effect, Rect, HOME, QWERTY_ROWS};
+use zoneclicker::core::{box_rect, gate, key_rect, Action, Effect, Gate, Rect, HOME, QWERTY_ROWS};
 use zoneclicker::settings::{Colors, Settings};
 
 const KEY_COLOR: COLORREF = 0x0001_0101; // drawn see-through on the drawing window
@@ -70,6 +70,7 @@ enum Anchor {
 struct App {
     queue: VecDeque<Action>,
     capture: bool,
+    gate: Gate,
     hotkeys_down: Vec<u32>,
     hotkeys: Vec<String>,
     hotkey_vks: Vec<u32>,
@@ -237,15 +238,14 @@ fn on_key(app: &mut App, vk: u32, is_down: bool) -> bool {
         }
         return true;
     }
-    if app.capture {
-        if is_down {
-            if let Some(action) = action_for_vk(vk) {
-                app.queue.push_back(action);
-            }
+    let (new_gate, swallow) = gate(&app.gate, vk, is_down, app.capture);
+    app.gate = new_gate;
+    if swallow && is_down && app.capture {
+        if let Some(action) = action_for_vk(vk) {
+            app.queue.push_back(action);
         }
-        return true;
     }
-    false
+    swallow
 }
 
 /// The Windows hook proc. Must return fast: it only queues actions.
@@ -380,6 +380,7 @@ pub fn make_overlay(settings: &Settings) -> Result<(), String> {
     let app = App {
         queue: VecDeque::new(),
         capture: false,
+        gate: Gate::default(),
         hotkeys_down: Vec::new(),
         hotkeys: settings.hotkeys.clone(),
         hotkey_vks: settings.hotkey_vks.clone(),
