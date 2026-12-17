@@ -396,15 +396,34 @@ fn with_trail(state: State, new_trail: Vec<Action>) -> State {
     }
 }
 
+/// Add an action; consecutive arrow nudges merge into one entry (deltas summed).
+pub fn extend_trail(trail: &[Action], action: &Action) -> Vec<Action> {
+    let mut new = trail.to_vec();
+    if let (Some(Action::Arrow { dx: px, dy: py }), Action::Arrow { dx, dy }) =
+        (trail.last(), action)
+    {
+        new.pop();
+        new.push(Action::Arrow {
+            dx: px + dx,
+            dy: py + dy,
+        });
+        return new;
+    }
+    new.push(action.clone());
+    new
+}
+
 pub fn update(state: &State, action: &Action) -> (State, Vec<Effect>) {
     if matches!(action, Action::Escape) {
         return on_escape(state);
     }
     let (new_state, effects) = step(state, action);
+    if new_state == *state {
+        return (state.clone(), effects); // ignored action: nothing to remember
+    }
     match new_state {
         State::Grid { .. } | State::Keyboard { .. } => {
-            let mut trail = trail_of(state);
-            trail.push(action.clone());
+            let trail = extend_trail(&trail_of(state), action);
             (with_trail(new_state, trail), effects)
         }
         _ => (new_state, effects),
@@ -626,7 +645,7 @@ mod tests {
     fn click_without_highlight_does_nothing() {
         let (state, _) = run(&[opened(), letter('d'), letter('f')]);
         let (same, effects) = update(&state, &Action::Enter);
-        // Like the Python reference, an ignored action still joins the trail.
+        // An ignored action is not remembered in the trail.
         assert!(matches!(
             same,
             State::Keyboard {
@@ -712,5 +731,41 @@ mod tests {
     #[test]
     fn stray_release_passes() {
         assert_eq!(feed(&[(LETTER, false, true)]), [false]);
+    }
+
+    #[test]
+    fn escape_goes_back_one_level_as_before() {
+        let opened_keys = [opened(), letter('d'), letter('f'), letter('k')];
+        let (state, _) = run(&opened_keys);
+        assert!(matches!(state, State::Keyboard { .. }));
+        let (back, _) = update(&state, &Action::Escape);
+        let (expected, _) = run(&opened_keys[..2]);
+        assert_eq!(back, expected);
+        assert!(matches!(back, State::Grid { .. }));
+    }
+
+    #[test]
+    fn many_arrows_keep_trail_small_and_escape_is_fast() {
+        let (mut state, _) = run(&[opened(), letter('d'), letter('f'), letter('k')]);
+        for _ in 0..20_000 {
+            let (next, _) = update(&state, &Action::Arrow { dx: 1, dy: 0 });
+            state = next;
+        }
+        assert!(trail_of(&state).len() < 10);
+        match &state {
+            State::Keyboard { dx, .. } => assert_eq!(*dx, 60_000),
+            other => panic!("expected Keyboard, got {other:?}"),
+        }
+        let (back, _) = update(&state, &Action::Escape);
+        assert!(matches!(back, State::Grid { .. }));
+    }
+
+    #[test]
+    fn ignored_actions_are_not_remembered() {
+        let (state, _) = run(&[opened(), letter('d')]);
+        let before = trail_of(&state);
+        let (state, _) = update(&state, &Action::Enter);
+        let (state, _) = update(&state, &letter('1'));
+        assert_eq!(trail_of(&state), before);
     }
 }
