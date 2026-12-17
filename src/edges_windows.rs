@@ -1,4 +1,4 @@
-//! All IO: keyboard hook, overlay windows, drawing, mouse. Windows only.
+//! The Windows edges: all IO for Windows. Keyboard hook, overlay windows, drawing, mouse.
 //! One thread. Edges post Actions to one queue; main takes them and runs `update`.
 
 use std::cell::RefCell;

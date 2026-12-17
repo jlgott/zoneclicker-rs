@@ -4,6 +4,10 @@ Mouse-free clicking for Windows, like Vim for the desktop. Press Right Alt and a
 
 This is the Rust port. The Python version at github.com/jlgott/zoneclicker is the reference; behaviour matches it.
 
+## Platforms
+
+Windows 10/11 only for now. Other platforms are planned.
+
 ## Use
 
 Download `zoneclicker.exe` and double-click it. A console window opens; close it to quit.

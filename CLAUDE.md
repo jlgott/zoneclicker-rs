@@ -12,14 +12,14 @@ update(state, action) -> (new_state, effects)
 
 - `State`, `Action`, `Effect` are Rust enums of plain data (`#[derive(Clone, Debug, PartialEq, Eq)]`). Same variants and fields as the Python dataclasses.
 - `update` is PURE: no IO, no clocks, no globals. Use `match`. Geometry is pure functions in whole-desktop pixels.
-- All IO lives in `edges.rs`. Edges turn Windows events into `Action`s on one queue and carry out `Effect`s.
+- All IO lives in the edges file (`src/edges_windows.rs`). Edges turn Windows events into `Action`s on one queue and carry out `Effect`s.
 - `main.rs` only wires.
 - Every action is appended to the log before `update` (when `log = true`); `replay` runs a log through `update` without effects and only prints. Replay never touches `edges`.
 
 ## Write it simple
 
 - Readable beats clever. Short files, one job each. Typed out in full.
-- No traits of our own, no generics of our own, no macros of our own, no `unsafe` outside `edges.rs`, no `unwrap()` on user input (settings, log files): give a clear message instead.
+- No traits of our own, no generics of our own, no macros of our own, no `unsafe` outside the edges files, no `unwrap()` on user input (settings, log files): give a clear message instead.
 - `cargo fmt` and `cargo clippy -- -D warnings` must be clean.
 
 ## Layout (fixed)
@@ -29,7 +29,8 @@ update(state, action) -> (new_state, effects)
 - `src/log.rs` — action <-> JSON line, append to `log/YYYY-MM-DD.jsonl` next to the exe (UTC date).
 - `src/replay.rs` — `zoneclicker.exe replay <file>` prints each step.
 - `src/lib.rs` — `pub mod core; pub mod settings; pub mod log; pub mod replay;` (pure, builds and tests on Linux).
-- `src/edges.rs` — Windows only: keyboard hook, overlay windows, drawing, mouse. Declared in `main.rs`, `#[cfg(windows)]`.
+- `src/edges_windows.rs` — Windows only (keyboard hook, overlay windows, drawing, mouse). Declared in `main.rs`, `#[cfg(windows)]`.
+- Each platform gets its own `src/edges_<os>.rs` with the same public functions (same names and signatures as edges_windows.rs); main.rs picks one with `#[cfg]` and `use edges_<os> as edges;`. No trait.
 - `src/main.rs` — wiring and the message loop only.
 - `Dockerfile`, `build.ps1` — the only way to build (see below).
 - `settings.toml` — example settings with the defaults, same keys as the Python reference.

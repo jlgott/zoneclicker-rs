@@ -1,7 +1,11 @@
 //! Wiring and the message loop only.
 
+// Future platforms: add `#[cfg(target_os = "linux")] mod edges_linux;` and `use edges_linux as edges;`,
+// and the same for macos.
 #[cfg(windows)]
-mod edges;
+mod edges_windows;
+#[cfg(windows)]
+use edges_windows as edges;
 
 #[cfg(windows)]
 use std::path::{Path, PathBuf};
