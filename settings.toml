@@ -1,0 +1,12 @@
+# zoneclicker settings. Optional: put this file next to zoneclicker.exe. Restart after editing.
+# Every key is optional; a missing key uses the value shown here.
+hotkeys = ["alt_r"]           # key names: alt_r, alt_l, ctrl_r, ctrl_l, ...; any of them opens/closes the overlay
+log = false                   # true: keep every action in log/YYYY-MM-DD.jsonl (for replay and bug hunting)
+
+[colors]
+wash = "#ffffff"              # the light layer over the whole screen
+line = "#c8c8c8"
+label = "#d8d8d8"
+highlight = "#4da3ff"
+wash_opacity = 0.12           # the white layer: 0 = invisible, 1 = solid
+draw_opacity = 0.6            # grid lines, labels and mini keyboard
