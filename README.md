@@ -1,4 +1,4 @@
-# zoneclicker
+# zoneclicker-rs
 
 Mouse-free clicking for Windows, like Vim for the desktop. Press Right Alt and a translucent grid covers the screen. Type two letters to pick a box, a mini keyboard appears inside it, type a letter to pick a spot, then press Space to click. One small `zoneclicker.exe`: no install, no network.
 
