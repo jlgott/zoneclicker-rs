@@ -835,7 +835,8 @@ pub fn run_effect(effect: &Effect) {
             std::thread::sleep(Duration::from_millis(30)); // let the desktop repaint
             click(*x, *y, *count);
         }
-        Effect::Report { .. } => {} // TODO edges: print "zoneclicker: <text>"
+        // TODO edges: Report prints "zoneclicker: <text>"; Quit ends the message loop.
+        Effect::Report { .. } | Effect::Quit => {}
     }
 }
 

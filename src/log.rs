@@ -1,7 +1,7 @@
 //! Action log: one JSON line per action, in log/YYYY-MM-DD.jsonl (UTC date).
 //! Same format as the Python version, so each can read the other's logs.
 
-use crate::core::{Action, Rect};
+use crate::core::{Action, FailKind, Rect};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
@@ -81,6 +81,11 @@ pub fn action_line(action: &Action, time: &str) -> String {
             "{start}, \"action\": \"Opened\", \"screen\": {{\"x\": {}, \"y\": {}, \"w\": {}, \"h\": {}}}}}",
             screen.x, screen.y, screen.w, screen.h
         ),
+        Action::Failed { kind, detail } => format!(
+            "{start}, \"action\": \"Failed\", \"kind\": \"{}\", \"detail\": {}}}",
+            kind.name(),
+            json_text(detail)
+        ),
     }
 }
 
@@ -128,6 +133,18 @@ fn parse_letter(value: &serde_json::Value) -> Result<char, String> {
     }
 }
 
+fn parse_kind(value: &serde_json::Value) -> Result<FailKind, String> {
+    match value.as_str() {
+        Some("click") => Ok(FailKind::Click),
+        Some("draw") => Ok(FailKind::Draw),
+        Some("screen") => Ok(FailKind::Screen),
+        Some("overlay") => Ok(FailKind::Overlay),
+        Some("crash") => Ok(FailKind::Crash),
+        Some("hook") => Ok(FailKind::Hook),
+        _ => Err(format!("unknown failure kind in log: {value}")),
+    }
+}
+
 /// Read one log line back into an action.
 pub fn parse_action(line: &str) -> Result<Action, String> {
     let data: serde_json::Value =
@@ -150,6 +167,13 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
         Some("Help") => Ok(Action::Help),
         Some("Opened") => Ok(Action::Opened {
             screen: parse_rect(&data["screen"])?,
+        }),
+        Some("Failed") => Ok(Action::Failed {
+            kind: parse_kind(&data["kind"])?,
+            detail: match data["detail"].as_str() {
+                Some(text) => text.to_string(),
+                None => data["detail"].to_string(),
+            },
         }),
         Some(name) => Err(format!("unknown action in log: {name}")),
         None => Err(format!("log line has no action: {line}")),
@@ -191,6 +215,32 @@ mod tests {
             line,
             "{\"t\": \"2026-12-17T10:33:06.123456+00:00\", \"action\": \"Letter\", \"ch\": \"a\"}"
         );
+    }
+
+    #[test]
+    fn every_kind_of_failed_round_trips() {
+        let kinds = [
+            FailKind::Click,
+            FailKind::Draw,
+            FailKind::Screen,
+            FailKind::Overlay,
+            FailKind::Crash,
+            FailKind::Hook,
+        ];
+        for kind in kinds {
+            let action = Action::Failed {
+                kind,
+                detail: "bad \"quote\" \u{e9}".to_string(),
+            };
+            let line = action_line(&action, "2026-01-01T00:00:00.000000+00:00");
+            assert_eq!(parse_action(&line), Ok(action));
+        }
+    }
+
+    #[test]
+    fn unknown_kind_is_rejected() {
+        let line = "{\"action\": \"Failed\", \"kind\": \"nope\", \"detail\": \"\"}";
+        assert!(parse_action(line).is_err());
     }
 
     #[test]

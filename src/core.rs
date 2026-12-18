@@ -39,6 +39,37 @@ pub enum State {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailKind {
+    Click,
+    Draw,
+    Screen,
+    Overlay,
+    Crash,
+    Hook,
+}
+
+impl FailKind {
+    /// The name used in messages and in the log.
+    pub fn name(self) -> &'static str {
+        match self {
+            FailKind::Click => "click",
+            FailKind::Draw => "draw",
+            FailKind::Screen => "screen",
+            FailKind::Overlay => "overlay",
+            FailKind::Crash => "crash",
+            FailKind::Hook => "hook",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Severity {
+    Note,
+    Reset,
+    Fatal,
+}
+
 // Actions: things that happened
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +82,7 @@ pub enum Action {
     Escape,
     Help,
     Opened { screen: Rect },
+    Failed { kind: FailKind, detail: String },
 }
 
 // Effects: things to do
@@ -84,6 +116,7 @@ pub enum Effect {
     Report {
         text: String,
     },
+    Quit,
 }
 
 // Geometry: pure functions, whole-desktop pixels
@@ -440,9 +473,42 @@ pub fn extend_trail(trail: &[Action], action: &Action) -> Vec<Action> {
     new
 }
 
+/// note: tell the user, change nothing. reset: close the overlay. fatal: quit.
+pub fn severity(kind: FailKind) -> Severity {
+    match kind {
+        FailKind::Click | FailKind::Draw => Severity::Note,
+        FailKind::Screen | FailKind::Overlay | FailKind::Crash => Severity::Reset,
+        FailKind::Hook => Severity::Fatal,
+    }
+}
+
+/// No retries: report, and reset or quit when the failure is serious.
+fn on_failed(state: &State, kind: FailKind, detail: &str) -> (State, Vec<Effect>) {
+    let report = Effect::Report {
+        text: format!("{} failed: {detail}", kind.name()),
+    };
+    match severity(kind) {
+        Severity::Note => (state.clone(), vec![report]),
+        Severity::Reset => {
+            let mut effects = close();
+            effects.push(report);
+            (State::Hidden, effects)
+        }
+        Severity::Fatal => {
+            let mut effects = close();
+            effects.push(report);
+            effects.push(Effect::Quit);
+            (State::Hidden, effects)
+        }
+    }
+}
+
 pub fn update(state: &State, action: &Action) -> (State, Vec<Effect>) {
     if matches!(action, Action::Escape) {
         return on_escape(state);
+    }
+    if let Action::Failed { kind, detail } = action {
+        return on_failed(state, *kind, detail);
     }
     let (new_state, effects) = step(state, action);
     if new_state == *state {
@@ -946,6 +1012,88 @@ mod tests {
                 text: "click point off screen".to_string()
             }]
         );
+    }
+
+    const KINDS: [FailKind; 6] = [
+        FailKind::Click,
+        FailKind::Draw,
+        FailKind::Screen,
+        FailKind::Overlay,
+        FailKind::Crash,
+        FailKind::Hook,
+    ];
+
+    fn failed(kind: FailKind, detail: &str) -> Action {
+        Action::Failed {
+            kind,
+            detail: detail.to_string(),
+        }
+    }
+
+    fn report(text: &str) -> Effect {
+        Effect::Report {
+            text: text.to_string(),
+        }
+    }
+
+    #[test]
+    fn severity_of_every_kind() {
+        let got: Vec<Severity> = KINDS.iter().map(|kind| severity(*kind)).collect();
+        let expected = vec![
+            Severity::Note,
+            Severity::Note,
+            Severity::Reset,
+            Severity::Reset,
+            Severity::Reset,
+            Severity::Fatal,
+        ];
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn note_reports_and_changes_nothing() {
+        let (state, _) = run(&[opened(), letter('d')]);
+        let (new_state, effects) = update(&state, &failed(FailKind::Click, "boom"));
+        assert_eq!(new_state, state);
+        assert_eq!(effects, vec![report("click failed: boom")]);
+    }
+
+    #[test]
+    fn reset_hides_and_stops_capture() {
+        let (state, _) = run(&[opened(), letter('d')]);
+        let (new_state, effects) = update(&state, &failed(FailKind::Screen, "no monitor"));
+        assert_eq!(new_state, State::Hidden);
+        assert_eq!(
+            effects,
+            vec![
+                Effect::Hide,
+                Effect::SetCapture { on: false },
+                report("screen failed: no monitor")
+            ]
+        );
+    }
+
+    #[test]
+    fn fatal_also_quits() {
+        let (new_state, effects) = update(&State::Hidden, &failed(FailKind::Hook, "stopped"));
+        assert_eq!(new_state, State::Hidden);
+        assert_eq!(
+            effects,
+            vec![
+                Effect::Hide,
+                Effect::SetCapture { on: false },
+                report("hook failed: stopped"),
+                Effect::Quit
+            ]
+        );
+    }
+
+    #[test]
+    fn failed_never_enters_the_trail() {
+        let (state, _) = run(&[opened(), letter('d')]);
+        let before = trail_of(&state);
+        let (state, _) = update(&state, &failed(FailKind::Draw, "x"));
+        assert_eq!(trail_of(&state), before);
     }
 
     #[test]
