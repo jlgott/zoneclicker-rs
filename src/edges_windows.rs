@@ -141,13 +141,13 @@ fn set_capture(on: bool) {
     APP.with(|cell| {
         if let Some(app) = cell.borrow_mut().as_mut() {
             app.capture = on;
-            forget_released(&mut app.gate);
+            forget_released(&mut app.gate, on);
         }
     });
 }
 
 /// Drop gate keys that are no longer physically down (a release was lost).
-fn forget_released(g: &mut Gate) {
+fn forget_released(g: &mut Gate, capture_on: bool) {
     let tracked: Vec<u32> = g.owned.union(&g.passed).copied().collect();
     let mut down_now = BTreeSet::new();
     for vk in tracked {
@@ -157,7 +157,7 @@ fn forget_released(g: &mut Gate) {
             down_now.insert(vk);
         }
     }
-    *g = prune(g, &down_now);
+    *g = prune(g, &down_now, capture_on);
 }
 
 fn set_scene(scene: Option<Scene>) {

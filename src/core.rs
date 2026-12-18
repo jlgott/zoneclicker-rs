@@ -598,9 +598,17 @@ pub fn gate(g: &Gate, vk: u32, down: bool, capturing: bool) -> (Gate, bool) {
 }
 
 /// Forget keys that are no longer physically down (their release was lost).
-pub fn prune(g: &Gate, down_now: &BTreeSet<u32>) -> Gate {
+/// Keys the hook swallowed never show as down in GetAsyncKeyState, so when
+/// capture turns off (`capture_on` false) `owned` is kept: a still-held owned
+/// key must stay swallowed, with its repeats, until its release arrives.
+pub fn prune(g: &Gate, down_now: &BTreeSet<u32>, capture_on: bool) -> Gate {
+    let owned = if capture_on {
+        g.owned.intersection(down_now).copied().collect()
+    } else {
+        g.owned.clone()
+    };
     Gate {
-        owned: g.owned.intersection(down_now).copied().collect(),
+        owned,
         passed: g.passed.intersection(down_now).copied().collect(),
     }
 }
@@ -1259,7 +1267,7 @@ mod tests {
             owned: BTreeSet::from([LETTER]),
             passed: BTreeSet::from([ENTER]),
         };
-        assert_eq!(prune(&g, &BTreeSet::from([LETTER, ENTER])), expected);
+        assert_eq!(prune(&g, &BTreeSet::from([LETTER, ENTER]), true), expected);
     }
 
     #[test]
@@ -1268,6 +1276,33 @@ mod tests {
             owned: BTreeSet::from([CTRL]),
             passed: BTreeSet::from([LETTER]),
         };
-        assert_eq!(prune(&g, &BTreeSet::new()), Gate::default());
+        assert_eq!(prune(&g, &BTreeSet::new(), true), Gate::default());
+    }
+
+    #[test]
+    fn prune_when_capture_turns_off_keeps_owned_and_prunes_passed() {
+        let g = Gate {
+            owned: BTreeSet::from([CTRL]),
+            passed: BTreeSet::from([LETTER]),
+        };
+        let expected = Gate {
+            owned: BTreeSet::from([CTRL]),
+            passed: BTreeSet::new(),
+        };
+        assert_eq!(prune(&g, &BTreeSet::new(), false), expected);
+    }
+
+    #[test]
+    fn held_enter_stays_swallowed_after_capture_closes() {
+        let (g, swallow) = gate(&Gate::default(), ENTER, true, true);
+        assert!(swallow);
+        let g = prune(&g, &BTreeSet::new(), false);
+        let (g, swallow) = gate(&g, ENTER, true, false);
+        assert!(swallow);
+        let (g, swallow) = gate(&g, ENTER, true, false);
+        assert!(swallow);
+        let (g, swallow) = gate(&g, ENTER, false, false);
+        assert!(swallow);
+        assert_eq!(g, Gate::default());
     }
 }
