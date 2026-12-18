@@ -1096,6 +1096,159 @@ mod tests {
         assert_eq!(trail_of(&state), before);
     }
 
+    /// A tiny deterministic generator (splitmix64), so every seed replays the same run.
+    struct Rng(u64);
+
+    impl Rng {
+        fn new(seed: u64) -> Rng {
+            Rng(seed)
+        }
+
+        fn below(&mut self, count: u64) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            (z ^ (z >> 31)) % count
+        }
+    }
+
+    const SCREENS: [Rect; 2] = [
+        Rect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        },
+        Rect {
+            x: -1920,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        },
+    ];
+    const STEPS: usize = 200;
+
+    fn random_action(rng: &mut Rng) -> Action {
+        match rng.below(9) {
+            0 => Action::Toggle,
+            1 => Action::Letter {
+                ch: (b'a' + rng.below(26) as u8) as char,
+            },
+            2 => {
+                let sign = if rng.below(2) == 0 { -1 } else { 1 };
+                if rng.below(2) == 0 {
+                    Action::Arrow { dx: sign, dy: 0 }
+                } else {
+                    Action::Arrow { dx: 0, dy: sign }
+                }
+            }
+            3 => Action::Space,
+            4 => Action::Enter,
+            5 => Action::Escape,
+            6 => Action::Help,
+            7 => Action::Opened {
+                screen: SCREENS[rng.below(2) as usize],
+            },
+            _ => failed(KINDS[rng.below(6) as usize], "x"),
+        }
+    }
+
+    fn screen_of(state: &State) -> Option<Rect> {
+        match state {
+            State::Hidden => None,
+            State::HelpOpen { under } => screen_of(under),
+            State::Grid { screen, .. } | State::Keyboard { screen, .. } => Some(*screen),
+        }
+    }
+
+    /// Rules one step must obey. Returns what was broken.
+    fn rule_problems(
+        before: &State,
+        action: &Action,
+        after: &State,
+        effects: &[Effect],
+    ) -> Vec<String> {
+        let mut problems: Vec<String> = check(after)
+            .iter()
+            .map(|problem| format!("check: {problem}"))
+            .collect();
+        for effect in effects {
+            if let Effect::Click { x, y, .. } = effect {
+                match screen_of(before) {
+                    Some(screen) if inside(screen, *x, *y) => {}
+                    _ => problems.push(format!("click off screen: {effect:?}")),
+                }
+            }
+        }
+        match action {
+            Action::Escape => match before {
+                State::HelpOpen { under } => {
+                    if after != &**under {
+                        problems.push("escape from help must return to under".to_string());
+                    }
+                }
+                State::Hidden => {
+                    if after != before {
+                        problems.push("escape from hidden must stay hidden".to_string());
+                    }
+                }
+                _ => {
+                    if level(after) >= level(before) {
+                        problems.push("escape must drop a level".to_string());
+                    }
+                }
+            },
+            Action::Failed { kind, .. } => match severity(*kind) {
+                Severity::Note => {
+                    if after != before {
+                        problems.push("note changed the state".to_string());
+                    }
+                }
+                Severity::Reset | Severity::Fatal => {
+                    if *after != State::Hidden
+                        || !effects.contains(&Effect::SetCapture { on: false })
+                    {
+                        problems.push("reset must hide and stop capture".to_string());
+                    }
+                    let quits = effects.contains(&Effect::Quit);
+                    if quits != (severity(*kind) == Severity::Fatal) {
+                        problems.push("only fatal quits".to_string());
+                    }
+                }
+            },
+            _ => {}
+        }
+        problems
+    }
+
+    #[test]
+    fn random_runs_keep_every_rule() {
+        for seed in 0..500 {
+            let mut rng = Rng::new(seed);
+            let mut state = State::Hidden;
+            let mut capturing = false;
+            for step in 0..STEPS {
+                let action = random_action(&mut rng);
+                let (after, effects) = update(&state, &action);
+                for effect in &effects {
+                    if let Effect::SetCapture { on } = effect {
+                        capturing = *on;
+                    }
+                }
+                let mut problems = rule_problems(&state, &action, &after, &effects);
+                if capturing != (after != State::Hidden) {
+                    problems.push(format!("capturing={capturing} but state is {after:?}"));
+                }
+                assert!(
+                    problems.is_empty(),
+                    "seed={seed} step={step} action={action:?}: {problems:?}"
+                );
+                state = after;
+            }
+        }
+    }
+
     #[test]
     fn prune_drops_released_keys_and_keeps_held_ones() {
         let g = Gate {
