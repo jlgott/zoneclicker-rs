@@ -10,7 +10,7 @@ Windows 10/11 only for now. Other platforms are planned.
 
 ## Use
 
-Download `zoneclicker.exe` and double-click it. A console window opens; close it to quit.
+Download `zoneclicker.exe` from the [latest release](../../releases/latest) (under **Assets**) and double-click it. A console window opens; close it to quit.
 
 - **Right Alt**: open or close the overlay.
 - **Two letters** (home row `a s d f g h j k l`): pick a box. The first letter is the row, the second the column.
