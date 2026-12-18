@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::collections::VecDeque;
+use std::io::Write;
 use std::ptr::{null, null_mut};
 use std::time::Duration;
 
@@ -29,15 +30,15 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
-    PostMessageW, RegisterClassW, SetCursorPos, SetLayeredWindowAttributes, SetWindowPos,
-    SetWindowsHookExW, ShowWindow, TranslateMessage, HWND_TOPMOST, KBDLLHOOKSTRUCT, LWA_ALPHA,
-    LWA_COLORKEY, MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WH_KEYBOARD_LL, WM_APP,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_PAINT, WM_SYSKEYDOWN, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    PostMessageW, PostQuitMessage, RegisterClassW, SetCursorPos, SetLayeredWindowAttributes,
+    SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx, HHOOK,
+    HWND_TOPMOST, KBDLLHOOKSTRUCT, LWA_ALPHA, LWA_COLORKEY, MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    SW_HIDE, WH_KEYBOARD_LL, WM_APP, WM_ERASEBKGND, WM_KEYDOWN, WM_PAINT, WM_SYSKEYDOWN, WNDCLASSW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use zoneclicker::core::{
-    box_rect, gate, key_rect, prune, Action, Effect, Gate, Rect, HOME, QWERTY_ROWS,
+    box_rect, gate, key_rect, prune, Action, Effect, FailKind, Gate, Rect, HOME, QWERTY_ROWS,
 };
 use zoneclicker::settings::{Colors, Settings};
 
@@ -88,6 +89,7 @@ struct App {
     draw: HWND,
     scene: Option<Scene>,
     visible: bool,
+    hook: HHOOK,
 }
 
 thread_local! {
@@ -112,7 +114,7 @@ fn draw_window() -> HWND {
     })
 }
 
-fn push_action(action: Action) {
+pub fn push_action(action: Action) {
     APP.with(|cell| {
         if let Some(app) = cell.borrow_mut().as_mut() {
             app.queue.push_back(action);
@@ -184,15 +186,28 @@ fn overlay_state() -> (HWND, HWND, bool) {
 
 // Screen
 
-pub fn set_dpi_aware() {
+fn win_error() -> String {
     // SAFETY: plain call, no pointers.
-    unsafe {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    let code = unsafe { GetLastError() };
+    format!("win32 error {code}")
+}
+
+fn failed(kind: FailKind, detail: String) -> Action {
+    Action::Failed { kind, detail }
+}
+
+/// Err is only worth a note: the grid still works without it.
+pub fn set_dpi_aware() -> Result<(), String> {
+    // SAFETY: plain call, no pointers.
+    let done = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    if done == 0 {
+        return Err(format!("DPI awareness not set ({})", win_error()));
     }
+    Ok(())
 }
 
 /// Rect of one monitor in whole-desktop pixels. Later: call it for every monitor.
-fn primary_monitor_rect() -> Option<Rect> {
+fn primary_monitor_rect() -> Result<Rect, Action> {
     let mut info = MONITORINFO {
         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
         rcMonitor: RECT {
@@ -215,10 +230,11 @@ fn primary_monitor_rect() -> Option<Rect> {
         GetMonitorInfoW(monitor, &mut info)
     };
     if found == 0 {
-        return None;
+        let detail = format!("GetMonitorInfoW failed ({})", win_error());
+        return Err(failed(FailKind::Screen, detail));
     }
     let r = info.rcMonitor;
-    Some(Rect {
+    Ok(Rect {
         x: r.left,
         y: r.top,
         w: r.right - r.left,
@@ -332,8 +348,16 @@ pub fn start_hook() -> Result<(), String> {
         SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), module, 0)
     };
     if hook.is_null() {
-        return Err("cannot install the keyboard hook".to_string());
+        return Err(format!(
+            "cannot install the keyboard hook ({})",
+            win_error()
+        ));
     }
+    APP.with(|cell| {
+        if let Some(app) = cell.borrow_mut().as_mut() {
+            app.hook = hook;
+        }
+    });
     Ok(())
 }
 
@@ -384,7 +408,10 @@ fn register_class() -> Result<(), String> {
         RegisterClassW(&class)
     };
     if registered == 0 {
-        return Err("cannot register the window class".to_string());
+        return Err(format!(
+            "overlay window failed: cannot register the window class ({})",
+            win_error()
+        ));
     }
     Ok(())
 }
@@ -412,7 +439,10 @@ fn create_window() -> Result<HWND, String> {
         )
     };
     if hwnd.is_null() {
-        return Err("cannot create an overlay window".to_string());
+        return Err(format!(
+            "overlay window failed: cannot create a window ({})",
+            win_error()
+        ));
     }
     Ok(hwnd)
 }
@@ -430,6 +460,7 @@ pub fn make_overlay(settings: &Settings) -> Result<(), String> {
         draw: null_mut(),
         scene: None,
         visible: false,
+        hook: null_mut(),
     };
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     register_class()?;
@@ -438,9 +469,17 @@ pub fn make_overlay(settings: &Settings) -> Result<(), String> {
     let wash_alpha = alpha_byte(settings.colors.wash_opacity);
     let draw_alpha = alpha_byte(settings.colors.draw_opacity);
     // SAFETY: both handles are windows we just created.
-    unsafe {
-        SetLayeredWindowAttributes(wash, 0, wash_alpha, LWA_ALPHA);
-        SetLayeredWindowAttributes(draw, KEY_COLOR, draw_alpha, LWA_COLORKEY | LWA_ALPHA);
+    let (wash_set, draw_set) = unsafe {
+        (
+            SetLayeredWindowAttributes(wash, 0, wash_alpha, LWA_ALPHA),
+            SetLayeredWindowAttributes(draw, KEY_COLOR, draw_alpha, LWA_COLORKEY | LWA_ALPHA),
+        )
+    };
+    if wash_set == 0 || draw_set == 0 {
+        return Err(format!(
+            "overlay window failed: cannot set transparency ({})",
+            win_error()
+        ));
     }
     APP.with(|cell| {
         if let Some(app) = cell.borrow_mut().as_mut() {
@@ -451,34 +490,41 @@ pub fn make_overlay(settings: &Settings) -> Result<(), String> {
     Ok(())
 }
 
-fn show(screen: Rect) {
+fn show(screen: Rect) -> Result<(), Action> {
     let (wash, draw, visible) = overlay_state();
     if visible {
-        return;
+        return Ok(());
     }
     // SAFETY: both handles are our windows. No APP borrow is held here.
-    unsafe {
+    let (wash_shown, draw_shown) = unsafe {
         let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
-        SetWindowPos(
-            wash,
-            HWND_TOPMOST,
-            screen.x,
-            screen.y,
-            screen.w,
-            screen.h,
-            flags,
-        );
-        SetWindowPos(
-            draw,
-            HWND_TOPMOST,
-            screen.x,
-            screen.y,
-            screen.w,
-            screen.h,
-            flags,
-        );
+        (
+            SetWindowPos(
+                wash,
+                HWND_TOPMOST,
+                screen.x,
+                screen.y,
+                screen.w,
+                screen.h,
+                flags,
+            ),
+            SetWindowPos(
+                draw,
+                HWND_TOPMOST,
+                screen.x,
+                screen.y,
+                screen.w,
+                screen.h,
+                flags,
+            ),
+        )
+    };
+    if wash_shown == 0 || draw_shown == 0 {
+        let detail = format!("show failed: SetWindowPos failed ({})", win_error());
+        return Err(failed(FailKind::Overlay, detail));
     }
     set_visible(true);
+    Ok(())
 }
 
 fn hide() {
@@ -493,15 +539,17 @@ fn hide() {
 }
 
 /// Remember the scene, make sure the windows are up, and repaint the drawing window.
-fn draw_scene(screen: Rect, scene: Scene) {
+fn draw_scene(screen: Rect, scene: Scene) -> Result<(), Action> {
     set_scene(Some(scene));
-    show(screen);
+    show(screen)?;
     let (_, draw, _) = overlay_state();
     // SAFETY: draw is our window. No APP borrow is held: the paint re-enters window_proc.
-    unsafe {
-        InvalidateRect(draw, null(), 1);
-        UpdateWindow(draw);
+    let (invalidated, updated) = unsafe { (InvalidateRect(draw, null(), 1), UpdateWindow(draw)) };
+    if invalidated == 0 || updated == 0 {
+        let detail = format!("repaint failed ({})", win_error());
+        return Err(failed(FailKind::Draw, detail));
     }
+    Ok(())
 }
 
 // Painting
@@ -570,6 +618,20 @@ fn paint_scene(hdc: HDC, client: RECT, data: PaintData) {
         let old = SelectObject(memory, bitmap);
         (memory, bitmap, old)
     };
+    if memory.is_null() || bitmap.is_null() {
+        // SAFETY: frees whichever of the two was made. Nothing was selected into the DC.
+        unsafe {
+            if !bitmap.is_null() {
+                DeleteObject(bitmap);
+            }
+            if !memory.is_null() {
+                DeleteDC(memory);
+            }
+        }
+        let detail = format!("cannot make a drawing bitmap ({})", win_error());
+        push_action(failed(FailKind::Draw, detail));
+        return;
+    }
     fill_rect(memory, &client, KEY_COLOR);
     let canvas = Canvas {
         hdc: memory,
@@ -589,11 +651,16 @@ fn paint_scene(hdc: HDC, client: RECT, data: PaintData) {
         None => {}
     }
     // SAFETY: copies the finished picture, then frees what we made.
-    unsafe {
-        BitBlt(hdc, 0, 0, w, h, memory, 0, 0, SRCCOPY);
+    let (copied, error) = unsafe {
+        let copied = BitBlt(hdc, 0, 0, w, h, memory, 0, 0, SRCCOPY);
+        let error = win_error();
         SelectObject(memory, old);
         DeleteObject(bitmap);
         DeleteDC(memory);
+        (copied, error)
+    };
+    if copied == 0 {
+        push_action(failed(FailKind::Draw, format!("BitBlt failed ({error})")));
     }
 }
 
@@ -802,63 +869,111 @@ fn mouse_input(flags: u32) -> INPUT {
     }
 }
 
-fn click(x: i32, y: i32, count: i32) {
+fn click(x: i32, y: i32, count: i32) -> Option<Action> {
     let mut items: Vec<INPUT> = Vec::new();
     for _ in 0..count.max(0) {
         items.push(mouse_input(MOUSEEVENTF_LEFTDOWN));
         items.push(mouse_input(MOUSEEVENTF_LEFTUP));
     }
     // SAFETY: `items` is a valid array of INPUT of the stated size.
-    unsafe {
-        SetCursorPos(x, y);
-        SendInput(
+    let (set_ok, set_error, sent) = unsafe {
+        let set_ok = SetCursorPos(x, y) != 0;
+        let set_error = win_error();
+        let sent = SendInput(
             items.len() as u32,
             items.as_ptr(),
             std::mem::size_of::<INPUT>() as i32,
         );
-    }
+        (set_ok, set_error, sent as usize)
+    };
+    let detail = if !set_ok {
+        format!("SetCursorPos failed ({set_error})")
+    } else if sent != items.len() {
+        format!(
+            "SendInput sent {sent} of {} events ({})",
+            items.len(),
+            win_error()
+        )
+    } else {
+        return None;
+    };
+    Some(failed(FailKind::Click, detail))
 }
 
 // Effects
 
-pub fn run_effect(effect: &Effect) {
+/// Carry out one effect. A Win32 failure comes back as a Failed action for main to queue.
+pub fn run_effect(effect: &Effect) -> Option<Action> {
     match effect {
         Effect::QueryScreen => match primary_monitor_rect() {
-            Some(screen) => push_action(Action::Opened { screen }),
-            None => eprintln!("cannot read the main monitor size"),
+            Ok(screen) => push_action(Action::Opened { screen }),
+            Err(failed_action) => return Some(failed_action),
         },
         Effect::SetCapture { on } => set_capture(*on),
-        Effect::DrawGrid { screen, row } => draw_scene(
-            *screen,
-            Scene::Grid {
-                screen: *screen,
-                row: *row,
-            },
-        ),
+        Effect::DrawGrid { screen, row } => {
+            return draw_scene(
+                *screen,
+                Scene::Grid {
+                    screen: *screen,
+                    row: *row,
+                },
+            )
+            .err();
+        }
         Effect::DrawKeyboard {
             screen,
             key_box,
             highlighted,
             dx,
             dy,
-        } => draw_scene(
-            *screen,
-            Scene::Keyboard {
-                screen: *screen,
-                key_box: *key_box,
-                highlighted: *highlighted,
-                dx: *dx,
-                dy: *dy,
-            },
-        ),
-        Effect::DrawHelp { screen } => draw_scene(*screen, Scene::Help { screen: *screen }),
+        } => {
+            return draw_scene(
+                *screen,
+                Scene::Keyboard {
+                    screen: *screen,
+                    key_box: *key_box,
+                    highlighted: *highlighted,
+                    dx: *dx,
+                    dy: *dy,
+                },
+            )
+            .err();
+        }
+        Effect::DrawHelp { screen } => {
+            return draw_scene(*screen, Scene::Help { screen: *screen }).err();
+        }
         Effect::Hide => hide(),
         Effect::Click { x, y, count } => {
             std::thread::sleep(Duration::from_millis(30)); // let the desktop repaint
-            click(*x, *y, *count);
+            return click(*x, *y, *count);
         }
-        // TODO edges: Report prints "zoneclicker: <text>"; Quit ends the message loop.
-        Effect::Report { .. } | Effect::Quit => {}
+        Effect::Report { text } => {
+            println!("zoneclicker: {text}");
+            let _ = std::io::stdout().flush();
+        }
+        Effect::Quit => {
+            // SAFETY: plain call. The message loop ends; main then runs `shutdown`.
+            unsafe {
+                PostQuitMessage(0);
+            }
+        }
+    }
+    None
+}
+
+/// Every exit path: stop swallowing keys, hide the overlay, remove the hook.
+pub fn shutdown() {
+    set_capture(false);
+    hide();
+    let hook = APP.with(|cell| match cell.borrow().as_ref() {
+        Some(app) => app.hook,
+        None => null_mut(),
+    });
+    if !hook.is_null() {
+        // SAFETY: the handle came from SetWindowsHookExW and is removed only here.
+        unsafe {
+            UnhookWindowsHookEx(hook);
+        }
     }
 }
 

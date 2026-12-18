@@ -11,7 +11,7 @@ use edges_windows as edges;
 use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
-use zoneclicker::core::{update, State};
+use zoneclicker::core::{update, Action, State};
 #[cfg(windows)]
 use zoneclicker::log::append_action;
 #[cfg(windows)]
@@ -34,6 +34,12 @@ fn fail(message: &str) -> ! {
     std::process::exit(1);
 }
 
+/// A start-up problem: say what could not start.
+#[cfg(windows)]
+fn cannot_start(message: &str) -> ! {
+    fail(&format!("zoneclicker: cannot start: {message}"))
+}
+
 /// The folder zoneclicker.exe is in: settings.toml and log/ live there.
 #[cfg(windows)]
 fn exe_folder() -> PathBuf {
@@ -43,6 +49,18 @@ fn exe_folder() -> PathBuf {
             None => PathBuf::from("."),
         },
         Err(_) => PathBuf::from("."),
+    }
+}
+
+/// A failed effect goes back on the queue. A failure while handling a failure is only
+/// printed: no failure loops.
+#[cfg(windows)]
+fn report_failure(action: &Action, failure: Action) {
+    match (action, failure) {
+        (Action::Failed { .. }, Action::Failed { kind, detail }) => {
+            println!("zoneclicker: {} failed: {detail}", kind.name());
+        }
+        (_, failure) => edges::push_action(failure),
     }
 }
 
@@ -63,7 +81,9 @@ fn handle_actions(mut state: State, log: bool, log_dir: &Path) -> State {
             let (new_state, effects) = update(&state, &action);
             state = new_state;
             for effect in &effects {
-                edges::run_effect(effect);
+                if let Some(failure) = edges::run_effect(effect) {
+                    report_failure(&action, failure);
+                }
             }
         }
     }
@@ -86,17 +106,19 @@ fn main() {
         Some(handle) => handle,
         None => fail("zoneclicker is already running (Python or Rust version). Close it first."),
     };
-    edges::set_dpi_aware();
+    if let Err(message) = edges::set_dpi_aware() {
+        println!("zoneclicker: note: {message}");
+    }
     let folder = exe_folder();
     let settings = match load_settings(&folder.join("settings.toml")) {
         Ok(settings) => settings,
-        Err(message) => fail(&message),
+        Err(message) => cannot_start(&message),
     };
     if let Err(message) = edges::make_overlay(&settings) {
-        fail(&message);
+        cannot_start(&message);
     }
     if let Err(message) = edges::start_hook() {
-        fail(&message);
+        cannot_start(&message);
     }
     println!(
         "Ready. Press {} to open. Close this window to quit.",
@@ -109,7 +131,8 @@ fn main() {
         match edges::next_event() {
             edges::Event::Wake => state = handle_actions(state, settings.log, &log_dir),
             edges::Event::Other => {}
-            edges::Event::Quit => return,
+            edges::Event::Quit => break,
         }
     }
+    edges::shutdown();
 }
