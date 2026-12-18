@@ -80,6 +80,12 @@ fn main() {
         return;
     }
 
+    println!("zoneclicker (Rust)");
+    // Keep this handle for the whole process: it holds the one-instance lock.
+    let _instance = match edges::acquire_single_instance() {
+        Some(handle) => handle,
+        None => fail("zoneclicker is already running (Python or Rust version). Close it first."),
+    };
     edges::set_dpi_aware();
     let folder = exe_folder();
     let settings = match load_settings(&folder.join("settings.toml")) {

@@ -7,7 +7,10 @@ use std::collections::VecDeque;
 use std::ptr::{null, null_mut};
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{
+    GetLastError, COLORREF, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT,
+    WPARAM,
+};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetMonitorInfoW,
@@ -16,6 +19,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -41,6 +45,7 @@ const KEY_COLOR: COLORREF = 0x0001_0101; // drawn see-through on the drawing win
 const OUTLINE_COLOR: COLORREF = 0x0040_4040; // the dark edge of the text
 const LLKHF_INJECTED: u32 = 0x10;
 const CLASS_NAME: &str = "zoneclicker_overlay";
+const MUTEX_NAME: &str = "Local\\zoneclicker"; // the Python version uses the same name
 
 // What the drawing window shows right now
 
@@ -219,6 +224,23 @@ fn primary_monitor_rect() -> Option<Rect> {
         w: r.right - r.left,
         h: r.bottom - r.top,
     })
+}
+
+// Single instance
+
+/// Take the named mutex. Returns its handle (keep it for the whole process),
+/// or None if another zoneclicker is already running.
+pub fn acquire_single_instance() -> Option<HANDLE> {
+    let name = wide(MUTEX_NAME);
+    // SAFETY: `name` is a valid zero-ended string. GetLastError is read right after.
+    let (handle, error) = unsafe {
+        let handle = CreateMutexW(null(), 0, name.as_ptr());
+        (handle, GetLastError())
+    };
+    if error == ERROR_ALREADY_EXISTS {
+        return None;
+    }
+    Some(handle)
 }
 
 // Keyboard hook
