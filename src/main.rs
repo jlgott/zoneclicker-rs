@@ -75,7 +75,8 @@ fn handle_actions(mut state: State, log: bool, log_dir: &Path) -> State {
         for action in actions {
             if log {
                 if let Err(message) = append_action(log_dir, &action) {
-                    eprintln!("{message}");
+                    // the log cannot log its own failure
+                    println!("zoneclicker: note: log write failed: {message}");
                 }
             }
             let (new_state, effects) = update(&state, &action);
