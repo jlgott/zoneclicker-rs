@@ -81,6 +81,9 @@ pub enum Effect {
         y: i32,
         count: i32,
     },
+    Report {
+        text: String,
+    },
 }
 
 // Geometry: pure functions, whole-desktop pixels
@@ -129,6 +132,19 @@ pub fn key_rect(key_box: Rect, letter: char, dx: i32, dy: i32) -> Option<Rect> {
 pub fn key_center(key_box: Rect, letter: char, dx: i32, dy: i32) -> Option<(i32, i32)> {
     let rect = key_rect(key_box, letter, dx, dy)?;
     Some((rect.x + rect.w / 2, rect.y + rect.h / 2))
+}
+
+pub fn inside(screen: Rect, x: i32, y: i32) -> bool {
+    screen.x <= x && x < screen.x + screen.w && screen.y <= y && y < screen.y + screen.h
+}
+
+/// Limit a nudge so the box shifted by (dx, dy) stays fully inside the screen.
+pub fn clamp_nudge(screen: Rect, key_box: Rect, dx: i32, dy: i32) -> (i32, i32) {
+    let low_x = screen.x - key_box.x;
+    let high_x = screen.x + screen.w - key_box.x - key_box.w;
+    let low_y = screen.y - key_box.y;
+    let high_y = screen.y + screen.h - key_box.y - key_box.h;
+    (dx.min(high_x).max(low_x), dy.min(high_y).max(low_y))
 }
 
 // Transitions
@@ -214,8 +230,12 @@ fn on_arrow(state: &State, ax: i32, ay: i32) -> (State, Vec<Effect>) {
             dy,
             trail,
         } => {
-            let new_dx = dx + ax * ARROW_STEP_PX;
-            let new_dy = dy + ay * ARROW_STEP_PX;
+            let (new_dx, new_dy) = clamp_nudge(
+                *screen,
+                *key_box,
+                dx + ax * ARROW_STEP_PX,
+                dy + ay * ARROW_STEP_PX,
+            );
             (
                 State::Keyboard {
                     screen: *screen,
@@ -241,12 +261,19 @@ fn on_arrow(state: &State, ax: i32, ay: i32) -> (State, Vec<Effect>) {
 fn on_click(state: &State, count: i32) -> (State, Vec<Effect>) {
     match state {
         State::Keyboard {
+            screen,
             key_box,
             highlighted: Some(letter),
             dx,
             dy,
             ..
         } => match key_center(*key_box, *letter, *dx, *dy) {
+            Some((x, y)) if !inside(*screen, x, y) => (
+                state.clone(),
+                vec![Effect::Report {
+                    text: "click point off screen".to_string(),
+                }],
+            ),
             Some((x, y)) => {
                 let mut effects = close();
                 effects.push(Effect::Click { x, y, count });
@@ -428,6 +455,43 @@ pub fn update(state: &State, action: &Action) -> (State, Vec<Effect>) {
         }
         _ => (new_state, effects),
     }
+}
+
+/// Invariants every reachable state must hold. Returns violations (empty = ok).
+pub fn check(state: &State) -> Vec<String> {
+    let mut problems = Vec::new();
+    match state {
+        State::Hidden => {}
+        State::Grid { row, .. } => {
+            if let Some(row) = row {
+                if !HOME.contains(*row) {
+                    problems.push(format!("grid row not on the home row: {row:?}"));
+                }
+            }
+        }
+        State::Keyboard {
+            screen,
+            key_box,
+            highlighted,
+            dx,
+            dy,
+            ..
+        } => {
+            if let Some(key) = highlighted {
+                if !QWERTY_LETTERS.contains(*key) {
+                    problems.push(format!("highlighted key not on the keyboard: {key:?}"));
+                }
+            }
+            if clamp_nudge(*screen, *key_box, *dx, *dy) != (*dx, *dy) {
+                problems.push(format!("keyboard off screen: dx={dx} dy={dy}"));
+            }
+        }
+        State::HelpOpen { under } => match **under {
+            State::Grid { .. } | State::Keyboard { .. } => problems.extend(check(under)),
+            _ => problems.push("help is not over a grid or keyboard".to_string()),
+        },
+    }
+    problems
 }
 
 // Key gate: a key's release goes where its press went
@@ -761,7 +825,9 @@ mod tests {
         }
         assert!(trail_of(&state).len() < 10);
         match &state {
-            State::Keyboard { dx, .. } => assert_eq!(*dx, 60_000),
+            State::Keyboard { dx, key_box, .. } => {
+                assert_eq!(*dx, SCREEN.w - key_box.x - key_box.w); // clamped
+            }
             other => panic!("expected Keyboard, got {other:?}"),
         }
         let (back, _) = update(&state, &Action::Escape);
@@ -775,6 +841,111 @@ mod tests {
         let (state, _) = update(&state, &Action::Enter);
         let (state, _) = update(&state, &letter('1'));
         assert_eq!(trail_of(&state), before);
+    }
+
+    const BOX: Rect = Rect {
+        x: 100,
+        y: 200,
+        w: 50,
+        h: 40,
+    };
+
+    #[test]
+    fn clamp_inside_is_unchanged() {
+        assert_eq!(clamp_nudge(SCREEN, BOX, 10, -20), (10, -20));
+    }
+
+    #[test]
+    fn clamp_far_nudges_stop_at_each_edge() {
+        assert_eq!(clamp_nudge(SCREEN, BOX, 5000, 5000), (1770, 840));
+        assert_eq!(clamp_nudge(SCREEN, BOX, -5000, -5000), (-100, -200));
+    }
+
+    #[test]
+    fn arrows_cannot_push_the_keyboard_off_screen() {
+        let (mut state, _) = run(&[opened(), letter('l'), letter('l'), letter('p')]);
+        for _ in 0..1000 {
+            let (next, _) = update(&state, &Action::Arrow { dx: 1, dy: 1 });
+            state = next;
+        }
+        assert_eq!(check(&state), Vec::<String>::new());
+        match &state {
+            State::Keyboard {
+                key_box, dx, dy, ..
+            } => assert_eq!(
+                (key_box.x + dx + key_box.w, key_box.y + dy + key_box.h),
+                (1920, 1080)
+            ),
+            other => panic!("expected Keyboard, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn reachable_states_are_ok() {
+        let (state, _) = run(&[opened(), letter('d'), letter('f'), letter('q')]);
+        assert_eq!(check(&state), Vec::<String>::new());
+        let grid = State::Grid {
+            screen: SCREEN,
+            row: None,
+            trail: Vec::new(),
+        };
+        assert_eq!(
+            check(&State::HelpOpen {
+                under: Box::new(grid)
+            }),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn each_violation_is_named() {
+        let key_box = Rect {
+            x: 100,
+            y: 100,
+            w: 90,
+            h: 90,
+        };
+        let bad_row = State::Grid {
+            screen: SCREEN,
+            row: Some('z'),
+            trail: Vec::new(),
+        };
+        let keyboard = |highlighted, dx| State::Keyboard {
+            screen: SCREEN,
+            key_box,
+            highlighted,
+            dx,
+            dy: 0,
+            trail: Vec::new(),
+        };
+        assert_eq!(check(&bad_row).len(), 1);
+        assert_eq!(check(&keyboard(Some('1'), 0)).len(), 1);
+        assert_eq!(check(&keyboard(None, 9999)).len(), 1);
+    }
+
+    #[test]
+    fn click_off_screen_is_reported_not_sent() {
+        let state = State::Keyboard {
+            screen: SCREEN,
+            key_box: Rect {
+                x: 100,
+                y: 100,
+                w: 90,
+                h: 90,
+            },
+            highlighted: Some('p'),
+            dx: 9999,
+            dy: 0,
+            trail: Vec::new(),
+        };
+        let (new_state, effects) = update(&state, &Action::Space);
+        assert_eq!(new_state, state);
+        assert_eq!(
+            effects,
+            vec![Effect::Report {
+                text: "click point off screen".to_string()
+            }]
+        );
     }
 
     #[test]
