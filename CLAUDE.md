@@ -1,6 +1,6 @@
 # zoneclicker-rs — rules for every agent
 
-A straight Rust port of the Python app at the sibling repo `zoneclicker` (github.com/jlgott/zoneclicker) (the **reference**). Mouse-free clicking for Windows: Right Alt opens a translucent grid of home-row boxes, two letters pick a box, a mini keyboard appears in it, a letter highlights a key, Space clicks, Enter double-clicks. The goal is one tiny `zoneclicker.exe` that just works: no Python, no install.
+A straight Rust port of the Python app at the sibling repo `zoneclicker` (the **reference**). Mouse-free clicking for Windows: Right Alt opens a translucent grid of home-row boxes, two letters pick a box, a mini keyboard appears in it, a letter highlights a key, Space clicks, Enter double-clicks. The goal is one tiny `zoneclicker.exe` that just works: no Python, no install.
 
 Behaviour must match the Python reference exactly. When unsure what it should do, read the reference (`zoneclicker/core.py`, `edges.py`, `settings.py`, `log.py`, `replay.py`, and its `CLAUDE.md` "Behaviour (v1)"). Do not invent behaviour.
 

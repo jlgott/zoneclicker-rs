@@ -2,7 +2,7 @@
 
 Mouse-free clicking for Windows, like Vim for the desktop. Press Right Alt and a translucent grid covers the screen. Type two letters to pick a box, a mini keyboard appears inside it, type a letter to pick a spot, then press Space to click. One small `zoneclicker.exe`: no install, no network.
 
-This is the Rust port. The Python version at github.com/jlgott/zoneclicker is the reference; behaviour matches it.
+This is the Rust port. The Python version (zoneclicker) is the reference; behaviour matches it.
 
 ## Platforms
 
