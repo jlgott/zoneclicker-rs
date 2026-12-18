@@ -22,6 +22,20 @@ Download `zoneclicker.exe` and double-click it. A console window opens; close it
 
 While the overlay is open every key is swallowed, so nothing reaches other apps.
 
+## Is it safe?
+
+zoneclicker uses the same Windows features a keylogger would, so here is exactly what it does with them.
+
+- **A global keyboard hook.** While zoneclicker runs, it installs a low-level keyboard hook (`SetWindowsHookExW` with `WH_KEYBOARD_LL`). Windows then passes it every key press on the system, in every app. This is the only way to catch Right Alt wherever you are.
+- **While the overlay is closed**, it only checks for Right Alt. Every other key goes straight on to your apps. It keeps no record of them, only which keys are held down right now, so each release goes to the same place as its press.
+- **While the overlay is open**, it swallows every key so nothing you type for the grid reaches another app. Keys sent by other programs still pass through.
+- **Mouse.** It moves the cursor (`SetCursorPos`) and sends clicks (`SendInput`) only when you press Space or Enter.
+- **No network.** The program has no network code at all.
+- **No log by default.** With `log = true` it writes the overlay's actions (Right Alt, the box and key letters you typed inside the overlay, clicks) to `log/` next to the exe. Keys typed in your normal apps are never logged. The log never leaves your machine.
+- **Closing the console window quits it.** Windows removes the hook when the process ends, even after a crash, so your keyboard can't stay captured.
+
+The exe is not code-signed, so Windows SmartScreen or an antivirus may warn about it: an unknown program with a keyboard hook looks like a keylogger to them. All the code is in `src/` (the hook is in `src/edges_windows.rs`). If you'd rather not trust the download, build it yourself with Docker (see Build below) and check it against the SHA-256 on the release page.
+
 ## Settings (optional)
 
 Put a `settings.toml` next to `zoneclicker.exe` to change the hotkey, colours, opacity, or to keep an action log. See the example `settings.toml` in this repo. Every key is optional.
