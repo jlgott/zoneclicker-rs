@@ -870,34 +870,35 @@ fn mouse_input(flags: u32) -> INPUT {
 }
 
 fn click(x: i32, y: i32, count: i32) -> Option<Action> {
+    // SAFETY: plain call, no pointers.
+    let moved = unsafe { SetCursorPos(x, y) } != 0;
+    if !moved {
+        // never click where the cursor happens to be
+        let detail = format!("SetCursorPos failed ({})", win_error());
+        return Some(failed(FailKind::Click, detail));
+    }
     let mut items: Vec<INPUT> = Vec::new();
     for _ in 0..count.max(0) {
         items.push(mouse_input(MOUSEEVENTF_LEFTDOWN));
         items.push(mouse_input(MOUSEEVENTF_LEFTUP));
     }
     // SAFETY: `items` is a valid array of INPUT of the stated size.
-    let (set_ok, set_error, sent) = unsafe {
-        let set_ok = SetCursorPos(x, y) != 0;
-        let set_error = win_error();
-        let sent = SendInput(
+    let sent = unsafe {
+        SendInput(
             items.len() as u32,
             items.as_ptr(),
             std::mem::size_of::<INPUT>() as i32,
-        );
-        (set_ok, set_error, sent as usize)
-    };
-    let detail = if !set_ok {
-        format!("SetCursorPos failed ({set_error})")
-    } else if sent != items.len() {
-        format!(
+        )
+    } as usize;
+    if sent != items.len() {
+        let detail = format!(
             "SendInput sent {sent} of {} events ({})",
             items.len(),
             win_error()
-        )
-    } else {
-        return None;
-    };
-    Some(failed(FailKind::Click, detail))
+        );
+        return Some(failed(FailKind::Click, detail));
+    }
+    None
 }
 
 // Effects
